@@ -1,0 +1,59 @@
+SERVIDOR RELAY — O ÚLTIMO SINO
+Para jogar entre redes diferentes (Wi-Fi de casas diferentes, 4G etc.) todos conectam neste servidor.
+Ele repassa mensagens, cria salas com código de 4 letras e mantém a lista de SALAS PÚBLICAS
+(a aba "SALAS ONLINE" do menu MULTIJOGADOR). Salas PRIVADAS nunca aparecem na lista: só entra quem tem o código.
+Você precisa colocar UM servidor no ar (só uma pessoa faz isso).
+
+DEIXAR O SERVIDOR "JÁ INTEGRADO" NO JOGO (ninguém precisa digitar o endereço)
+Depois que o servidor estiver no ar, abra Scripts/Net.gd e preencha a constante no topo:
+    const DEFAULT_SERVER_URL := "wss://meu-relay.onrender.com"
+Todo mundo que baixar o jogo já conecta sozinho. (O campo "SERVIDOR" continua no menu, recolhido,
+só para quem quiser usar outro servidor.)
+
+OPÇÃO A — Render.com (grátis, endereço fixo)
+1. Crie uma conta em render.com e um repositório no GitHub só com os arquivos desta pasta
+   (server.js, relay-core.js, package.json).
+2. Render > New > Web Service > escolha o repositório.
+   Build Command: npm install      Start Command: npm start      Plano: Free
+3. Quando ficar "Live", copie o endereço (ex.: https://meu-relay.onrender.com) e use no jogo como
+   wss://meu-relay.onrender.com  (troque https por wss).
+   Obs.: no plano grátis o servidor "dorme" sem uso; a 1ª conexão pode levar até 1 minuto.
+   (Dica: um monitor gratuito, como o UptimeRobot, chamando https://meu-relay.onrender.com/health
+   a cada 5 min mantém o servidor acordado.)
+
+OPÇÃO B — No seu PC, sem hospedar (temporário, pra testar com amigos)
+1. Instale o Node.js (nodejs.org). Nesta pasta: npm install, depois npm start.
+2. Instale o cloudflared e rode: cloudflared tunnel --url http://localhost:8080
+3. Ele mostra um endereço https://algo.trycloudflare.com -> use wss://algo.trycloudflare.com no jogo.
+   O endereço muda toda vez que você reabrir o túnel.
+
+TESTE NA MESMA MÁQUINA: npm start e use ws://127.0.0.1:8080 no campo Servidor.
+Teste da lógica das salas: node test.js
+Estado do servidor: /health  (mostra salas, salas públicas e jogadores)
+
+
+======================================================================
+CONTAS COM GOOGLE (cadastro + login, cada conta com o seu ID)
+======================================================================
+O 1o login com o Google CRIA a conta e gera um ID (ex.: K7M2-9QXA); os logins seguintes voltam para o mesmo ID.
+O login abre no navegador do aparelho e o jogo recebe a sessao do servidor (nao precisa de plugin nenhum).
+
+1) Google Cloud Console (console.cloud.google.com) > APIs e servicos > Credenciais > Criar credenciais >
+   ID do cliente OAuth > tipo "Aplicativo da Web".
+   Em "URIs de redirecionamento autorizados" coloque:  https://SEU-SERVIDOR.onrender.com/auth/google/callback
+   (configure antes a "Tela de consentimento OAuth"; escopos usados: openid, email, profile).
+2) No Render (Environment) crie as variaveis:
+     GOOGLE_CLIENT_ID      = o ID do cliente
+     GOOGLE_CLIENT_SECRET  = a chave secreta do cliente
+     PUBLIC_URL            = https://SEU-SERVIDOR.onrender.com   (sem barra no fim)
+     REQUIRE_LOGIN         = 0 para deixar visitantes jogarem online (padrao: so contas logadas jogam online)
+3) ONDE FICAM AS CONTAS - importante: o disco do Render gratis e APAGADO a cada reinicio/deploy.
+   Para nao perder as contas use o Upstash Redis (gratis, upstash.com): crie um banco e coloque
+     UPSTASH_REDIS_REST_URL   e   UPSTASH_REDIS_REST_TOKEN
+   (ou use um disco persistente do Render e DATA_DIR=/caminho/do/disco).
+4) No jogo, preencha Scripts/Net.gd > DEFAULT_SERVER_URL com  wss://SEU-SERVIDOR.onrender.com
+5) Para exigir login ate no modo offline: Scripts/Account.gd > LOGIN_REQUIRED = true.
+
+Testes do servidor:  npm test   (nao precisa de internet; o Google e simulado)
+Rotas: /auth/config, /auth/google/start, /auth/google/callback, /auth/poll, /auth/me, /auth/rename, /auth/logout, /auth/delete.
+Saves por conta no aparelho: user://accounts/<ID>/ . A 1a conta que entrar recebe uma COPIA dos saves antigos.

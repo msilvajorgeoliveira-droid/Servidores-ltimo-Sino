@@ -1,9 +1,32 @@
 // Núcleo do relay (sem dependências): salas de até 4 jogadores. O criador é sempre o jogador 1.
 const MAX_PLAYERS = 4;
+const GRACE_MS = 20000;   // tempo para quem caiu voltar à sala com o mesmo lugar
+const RATE_PER_SEC = 150;
+const RATE_BURST = 300;
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sem 0/O/1/I para não confundir
+const LIST_MAX = 30;          // máximo de salas devolvidas na lista pública
+const LIST_CACHE_MS = 1000;   // a lista é recalculada no máximo 1x por segundo (vale para todos)
+const PHASES = ["lobby", "loading", "playing"];
 
 class Relay {
-  constructor() { this.rooms = new Map(); }
+  // opts.authenticate(token) -> conta {id, name} ou null (síncrono). opts.requireLogin: só contas logadas criam/entram em salas.
+  constructor(opts) {
+    opts = opts || {};
+    this.rooms = new Map(); this._listCache = []; this._listAt = -1e12;
+    this.authenticate = typeof opts.authenticate === "function" ? opts.authenticate : null;
+    this.requireLogin = opts.requireLogin === true;
+  }
+
+  // Trava de login (criar/entrar) e de conta repetida na mesma sala. Devolve a mensagem de erro ou null.
+  _gate(conn, room) {
+    if (this.requireLogin && !conn.acc) return "Faça login com sua conta Google para jogar online.";
+    if (room && conn.acc) {
+      for (const c of room.peers.values()) if (!c.dead && c !== conn && c.acc && c.acc.id === conn.acc.id) return "Esta conta já está nesta sala.";
+    }
+    return null;
+  }
+
+  _token() { let t = ""; for (let i = 0; i < 16; i++) t += ALPHABET[Math.floor(Math.random() * ALPHABET.length)]; return t; }
 
   _code() {
     for (let tries = 0; tries < 200; tries++) {
@@ -14,20 +37,88 @@ class Relay {
     return null;
   }
 
+  // Limite por conexão (balde de fichas): ~150 mensagens/s com rajada de 300. Excesso é descartado.
+  allow(conn, now) {
+    now = now === undefined ? Date.now() : now;
+    if (conn.tokens === undefined) { conn.tokens = RATE_BURST; conn.tokenT = now; }
+    conn.tokens = Math.min(RATE_BURST, conn.tokens + ((now - conn.tokenT) / 1000) * RATE_PER_SEC);
+    conn.tokenT = now;
+    if (conn.tokens < 1) { conn.dropped = (conn.dropped || 0) + 1; return false; }
+    conn.tokens -= 1;
+    return true;
+  }
+
+  // Texto vindo do cliente: sem caracteres de controle, aparado e com tamanho máximo.
+  _clean(v, max) {
+    return String(v === undefined || v === null ? "" : v).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max);
+  }
+
+  _int(v, lo, hi, fallback) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(lo, Math.min(hi, Math.trunc(n)));
+  }
+
+  _liveCount(room) {
+    let n = 0;
+    for (const c of room.peers.values()) if (!c.dead) n++;
+    return n;
+  }
+
+  // Salas PÚBLICAS (as privadas nunca aparecem; só entram com o código). Abertas primeiro, depois as mais cheias.
+  publicRooms(now) {
+    now = now === undefined ? Date.now() : now;
+    if (now - this._listAt < LIST_CACHE_MS) return this._listCache;
+    const out = [];
+    for (const room of this.rooms.values()) {
+      const meta = room.meta;
+      if (!meta.public) continue;
+      const host = room.peers.get(1);
+      if (!host || host.dead) continue;   // criador caiu (aguardando voltar): não é uma sala entrável agora
+      out.push({ code: room.code, host: meta.host, players: this._liveCount(room), max: MAX_PLAYERS,
+        diff: meta.diff, phase: meta.phase, ver: meta.ver });
+    }
+    const open = (r) => (r.phase === "lobby" && r.players < MAX_PLAYERS ? 0 : 1);
+    out.sort((a, b) => open(a) - open(b) || b.players - a.players || (a.code < b.code ? -1 : 1));
+    this._listCache = out.slice(0, LIST_MAX);
+    this._listAt = now;
+    return this._listCache;
+  }
+
+  stats() {
+    let peers = 0, pub = 0;
+    for (const room of this.rooms.values()) { peers += room.peers.size; const h = room.peers.get(1); if (room.meta.public && h && !h.dead) pub++; }
+    return { rooms: this.rooms.size, publicRooms: pub, players: peers };
+  }
+
   // conn = { send(obj), close(), room: null, id: 0 }
-  onMessage(conn, m) {
+  onMessage(conn, m, now) {
     if (!m || typeof m !== "object") return;
+    if (m.t !== "ping" && !this.allow(conn, now)) return;
     switch (m.t) {
-      case "ping": conn.send({ t: "pong" }); return;
+      case "ping": conn.send(m.c !== undefined ? { t: "pong", c: m.c } : { t: "pong" }); return;
+      case "auth": {
+        // O jogo manda a sessão da conta logo ao conectar. Sem sessão válida a conexão segue como visitante.
+        const acc = this.authenticate ? this.authenticate(String(m.token || "")) : null;
+        conn.acc = acc ? { id: acc.id, name: acc.name } : null;
+        conn.send(conn.acc ? { t: "authed", ok: true, acc: conn.acc.id, name: conn.acc.name } : { t: "authed", ok: false });
+        return;
+      }
       case "host": {
         if (conn.room) return conn.send({ t: "error", msg: "Você já está numa sala." });
+        const blocked = this._gate(conn, null);
+        if (blocked) return conn.send({ t: "error", msg: blocked });
         const code = this._code();
         if (!code) return conn.send({ t: "error", msg: "Servidor cheio, tente de novo." });
-        const room = { code, host: conn, peers: new Map(), nextId: 2 };
+        const meta = { public: m.public === true, host: this._clean(m.name, 14) || "Jogador",
+          diff: this._int(m.diff, 0, 3, 1), phase: "lobby", ver: this._int(m.ver, 0, 9999, 0) };
+        const room = { code, host: conn, peers: new Map(), nextId: 2, tokens: new Map(), lost: new Map(), meta };
         room.peers.set(1, conn);
         conn.room = room; conn.id = 1;
+        const token = this._token(); room.tokens.set(1, token);
         this.rooms.set(code, room);
-        conn.send({ t: "hosted", code });
+        this._listAt = -1e12;
+        conn.send({ t: "hosted", code, token, acc: conn.acc ? conn.acc.id : "" });
         return;
       }
       case "join": {
@@ -36,11 +127,52 @@ class Relay {
         const room = this.rooms.get(code);
         if (!room) return conn.send({ t: "error", msg: "Sala não encontrada. Confira o código." });
         if (room.peers.size >= MAX_PLAYERS) return conn.send({ t: "error", msg: "Sala cheia (4/4)." });
+        const blocked = this._gate(conn, room);
+        if (blocked) return conn.send({ t: "error", msg: blocked });
         const id = room.nextId++;
         room.peers.set(id, conn);
         conn.room = room; conn.id = id;
-        conn.send({ t: "joined", id });
-        room.host.send({ t: "peer_joined", id });
+        const token = this._token(); room.tokens.set(id, token);
+        this._listAt = -1e12;
+        conn.send({ t: "joined", id, token, acc: conn.acc ? conn.acc.id : "" });
+        // O criador recebe o ID/nome VERIFICADOS da conta de quem entrou (o jogador não consegue fingir ser outra conta).
+        room.host.send({ t: "peer_joined", id, acc: conn.acc ? conn.acc.id : "", an: conn.acc ? conn.acc.name : "" });
+        return;
+      }
+      case "list": {
+        // Quem já está numa sala não precisa da lista.
+        if (conn.room) return;
+        conn.send({ t: "rooms", rooms: this.publicRooms(now) });
+        return;
+      }
+      case "meta": {
+        // Só o criador publica/atualiza os dados da sala (pública/privada, dificuldade, fase).
+        const room = conn.room;
+        if (!room || conn.id !== 1) return;
+        const meta = room.meta;
+        if (typeof m.public === "boolean") meta.public = m.public;
+        if (m.name !== undefined) meta.host = this._clean(m.name, 14) || meta.host;
+        if (m.diff !== undefined) meta.diff = this._int(m.diff, 0, 3, meta.diff);
+        if (m.ver !== undefined) meta.ver = this._int(m.ver, 0, 9999, meta.ver);
+        if (PHASES.includes(m.phase)) meta.phase = m.phase;
+        this._listAt = -1e12;   // a lista pública muda na hora
+        return;
+      }
+      case "leave": { this._remove(conn); return; }
+      case "resume": {
+        if (conn.room) return conn.send({ t: "error", msg: "Você já está numa sala." });
+        const room = this.rooms.get(String(m.code || "").toUpperCase().trim());
+        const id = Number(m.id) | 0;
+        if (!room || !room.tokens.has(id) || room.tokens.get(id) !== String(m.token || "")) return conn.send({ t: "error", msg: "Não foi possível voltar à sala (ela acabou)." });
+        const old = room.peers.get(id);
+        if (old && old.acc && !conn.acc) conn.acc = old.acc;   // o lugar é da mesma conta (a chave da sala já foi conferida)
+        if (old && old !== conn) { old.room = null; old.dead = true; if (old.close) old.close(); }
+        this._listAt = -1e12;
+        room.lost.delete(id);
+        room.peers.set(id, conn);
+        conn.room = room; conn.id = id; conn.dead = false;
+        conn.send({ t: "resumed", id });
+        for (const [pid, c] of room.peers) if (pid !== id && !c.dead) c.send({ t: "peer_back", id });
         return;
       }
       case "msg": {
@@ -49,26 +181,53 @@ class Relay {
         const out = { t: "msg", from: conn.id, d: m.d };
         const to = Number(m.to) | 0;
         if (to === 0) {
-          for (const [id, c] of room.peers) if (id !== conn.id) c.send(out);
+          for (const [id, c] of room.peers) if (id !== conn.id && !c.dead) c.send(out);
         } else {
           const target = room.peers.get(to);
-          if (target) target.send(out);
+          if (target && !target.dead) target.send(out);
         }
         return;
       }
     }
   }
 
-  onClose(conn) {
+  // Queda inesperada: o lugar fica reservado por GRACE_MS (o jogo tenta reconectar sozinho).
+  onClose(conn, now) {
+    const room = conn.room;
+    if (!room) return;
+    now = now === undefined ? Date.now() : now;
+    this._listAt = -1e12;
+    conn.dead = true;
+    room.lost.set(conn.id, now + GRACE_MS);
+    for (const [pid, c] of room.peers) if (pid !== conn.id && !c.dead) c.send({ t: "peer_lost", id: conn.id });
+  }
+
+  // Remove de vez (saída voluntária ou prazo vencido).
+  _remove(conn) {
     const room = conn.room;
     if (!room) return;
     conn.room = null;
-    if (conn.id === 1) {
-      for (const [id, c] of room.peers) if (id !== 1) { c.room = null; c.send({ t: "closed" }); c.close(); }
+    this._drop(room, conn.id);
+  }
+
+  _drop(room, id) {
+    this._listAt = -1e12;
+    room.lost.delete(id); room.tokens.delete(id);
+    if (id === 1) {
+      for (const [pid, c] of room.peers) if (pid !== 1) { c.room = null; if (!c.dead) c.send({ t: "closed" }); if (c.close) c.close(); }
       this.rooms.delete(room.code);
     } else {
-      room.peers.delete(conn.id);
-      for (const [, c] of room.peers) c.send({ t: "peer_left", id: conn.id });
+      room.peers.delete(id);
+      for (const [, c] of room.peers) if (!c.dead) c.send({ t: "peer_left", id });
+    }
+  }
+
+  sweep(now) {
+    now = now === undefined ? Date.now() : now;
+    for (const room of [...this.rooms.values()]) {
+      for (const [id, until] of [...room.lost]) {
+        if (now >= until && this.rooms.has(room.code)) this._drop(room, id);
+      }
     }
   }
 }
