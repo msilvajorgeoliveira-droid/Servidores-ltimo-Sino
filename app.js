@@ -2,6 +2,7 @@
 const { Relay } = require("./relay-core");
 const { Store } = require("./store");
 const { Auth } = require("./auth");
+const { Friends } = require("./friends");
 
 const MAX_BODY = 4096;
 
@@ -29,7 +30,8 @@ async function createApp(opts) {
   const auth = new Auth({ store, clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, baseUrl, fetch: opts.fetch, tokenUrl: opts.tokenUrl, authUrl: opts.authUrl });
   // Com o login do Google configurado, só contas logadas jogam online (REQUIRE_LOGIN=0 libera visitantes).
   const requireLogin = auth.enabled && env.REQUIRE_LOGIN !== "0";
-  const relay = new Relay({ authenticate: (t) => auth.authenticate(t), requireLogin });
+  const friends = new Friends({ store });
+  const relay = new Relay({ authenticate: (t) => auth.authenticate(t), requireLogin, friends });
 
   const send = (res, code, obj, extra) => {
     res.writeHead(code, Object.assign({ "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }, extra || {}));
@@ -74,11 +76,17 @@ async function createApp(opts) {
         const body = await readJson(req);
         if (!body) return send(res, 400, { error: "Pedido inválido." });
         const r = auth.rename(bearer(req), body.name);
+        if (r.ok) relay.refreshAround(r.account.id);   // os amigos veem o nome novo na hora
         return r.ok ? send(res, 200, { account: r.account }) : send(res, r.status, { error: r.msg });
       }
       if (p === "/auth/logout" && req.method === "POST") { auth.logout(bearer(req)); return send(res, 200, { ok: true }); }
       if (p === "/auth/delete" && req.method === "POST") {
-        return auth.deleteAccount(bearer(req)) ? send(res, 200, { ok: true }) : send(res, 401, { error: "Sessão inválida." });
+        const acc = auth.authenticate(bearer(req));
+        if (!acc || !auth.deleteAccount(bearer(req))) return send(res, 401, { error: "Sessão inválida." });
+        const affected = friends.purge(acc.id);   // some das listas de amigos de todo mundo
+        relay.dropAccount(acc.id);
+        for (const id of affected) relay.pushFriends(id);
+        return send(res, 200, { ok: true });
       }
       return send(res, 404, { error: "Rota não encontrada." });
     }
@@ -86,7 +94,7 @@ async function createApp(opts) {
     res.end("O Ultimo Sino relay: ok (" + relay.rooms.size + " salas)\n");
   }
 
-  return { handler: (req, res) => handler(req, res).catch((e) => { console.error("[http]", e); if (!res.headersSent) send(res, 500, { error: "Erro interno." }); else res.end(); }), relay, auth, store, requireLogin };
+  return { handler: (req, res) => handler(req, res).catch((e) => { console.error("[http]", e); if (!res.headersSent) send(res, 500, { error: "Erro interno." }); else res.end(); }), relay, auth, store, friends, requireLogin };
 }
 
 module.exports = { createApp };

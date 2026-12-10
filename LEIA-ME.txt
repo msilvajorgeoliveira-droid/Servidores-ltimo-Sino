@@ -12,7 +12,9 @@ só para quem quiser usar outro servidor.)
 
 OPÇÃO A — Render.com (grátis, endereço fixo)
 1. Crie uma conta em render.com e um repositório no GitHub só com os arquivos desta pasta
-   (server.js, relay-core.js, package.json).
+   (server.js, app.js, relay-core.js, auth.js, store.js, friends.js, package.json).
+   ATENÇÃO (V82): o friends.js é NOVO. Quem já tem o servidor no ar precisa subir os arquivos novos/alterados
+   (friends.js, relay-core.js, app.js, package.json) e reimplantar, senão a aba AMIGOS mostra "servidor sem amigos".
 2. Render > New > Web Service > escolha o repositório.
    Build Command: npm install      Start Command: npm start      Plano: Free
 3. Quando ficar "Live", copie o endereço (ex.: https://meu-relay.onrender.com) e use no jogo como
@@ -57,3 +59,25 @@ O login abre no navegador do aparelho e o jogo recebe a sessao do servidor (nao 
 Testes do servidor:  npm test   (nao precisa de internet; o Google e simulado)
 Rotas: /auth/config, /auth/google/start, /auth/google/callback, /auth/poll, /auth/me, /auth/rename, /auth/logout, /auth/delete.
 Saves por conta no aparelho: user://accounts/<ID>/ . A 1a conta que entrar recebe uma COPIA dos saves antigos.
+
+
+======================================================================
+AMIGOS (V82): lista de amigos, online/offline e convites para a sala
+======================================================================
+- Precisa de conta Google (os amigos ficam ligados ao ID da conta). Visitantes não têm lista de amigos.
+- Adicionar: no jogo, MULTIJOGADOR > aba AMIGOS > digite o ID (K7M2-9QXA) ou o nome do jogador > ADICIONAR.
+  Vira um PEDIDO: a outra pessoa aceita ou recusa na aba AMIGOS dela. Se os dois se adicionarem, vira amizade na hora.
+  Se houver vários jogadores com o mesmo nome, o jogo mostra as opções (com o ID) para escolher.
+- Online/Offline: o jogo mantém uma conexão leve com o servidor enquanto a conta está logada (ping a cada 15 s).
+  Fechou o jogo ou perdeu a internet = aparece OFFLINE para os amigos em poucos segundos.
+- Convites: dentro da sala (lobby) o cartão CONVIDAR AMIGOS lista os amigos online. O convidado recebe um aviso no topo
+  da tela (ACEITAR / RECUSAR), em qualquer tela do jogo exceto durante uma partida; ACEITAR abre o MULTIJOGADOR e entra na sala.
+  O servidor confere se quem convida está na sala, se é amigo, se a sala está no lobby e tem vaga.
+- Limites: 50 amigos e 30 pedidos pendentes por conta; busca por nome limitada a 12 por minuto (anti-varredura).
+- Onde ficam os dados: junto das contas (Upstash ou accounts.json). Nenhuma variável nova de ambiente.
+- Busca ao digitar (V84): o jogo pergunta ao servidor (friend_search) e ele devolve só contas que EXISTEM, por nome (começa com /
+  contém, 3+ letras) ou ID (4+ caracteres), até 8 resultados, nunca a própria conta. Limite de 60 buscas por minuto por conexão.
+- Rotas/mensagens do WebSocket: social, friends, friend_search, friend_add, friend_accept, friend_decline, friend_remove, invite
+  (respostas: friends, friend_results, friend_result, invited, invite_result).
+  ATENÇÃO (V84): subir de novo friends.js e relay-core.js no Render e reimplantar (a busca depende deles).
+- Testes: npm test (inclui test-friends.js).

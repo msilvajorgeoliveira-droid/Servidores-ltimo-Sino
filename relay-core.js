@@ -15,6 +15,94 @@ class Relay {
     this.rooms = new Map(); this._listCache = []; this._listAt = -1e12;
     this.authenticate = typeof opts.authenticate === "function" ? opts.authenticate : null;
     this.requireLogin = opts.requireLogin === true;
+    this.friends = opts.friends || null;   // módulo de amizades (friends.js); sem ele o relay funciona como antes
+    this.online = new Map();               // id da conta -> conexões vivas dessa conta (presença online/offline)
+  }
+
+  // ---------------------------------------------------------------- presença + amigos
+  // Liga a conexão a uma conta. A primeira conexão da conta = ela ficou ONLINE para os amigos.
+  _bind(conn, acc) {
+    if (acc && conn.presOn && conn.acc && conn.acc.id === acc.id) { conn.acc.name = acc.name; return; }   // mesma conta de novo: sem piscar offline/online
+    this._unbind(conn);
+    if (!acc) { conn.acc = null; return; }
+    conn.acc = { id: acc.id, name: acc.name };
+    let set = this.online.get(acc.id);
+    if (!set) { set = new Set(); this.online.set(acc.id, set); }
+    set.add(conn);
+    conn.presOn = true;
+    if (set.size === 1) this._presence(acc.id);
+  }
+
+  // Desliga a conexão da presença (queda ou troca de conta). A última conexão da conta = OFFLINE.
+  _unbind(conn) {
+    if (!conn.presOn || !conn.acc) { conn.presOn = false; return; }
+    conn.presOn = false;
+    const set = this.online.get(conn.acc.id);
+    if (!set) return;
+    set.delete(conn);
+    if (set.size === 0) { this.online.delete(conn.acc.id); this._presence(conn.acc.id); }
+  }
+
+  isOnline(accId) { return this.online.has(accId); }
+
+  // Conexões "sociais" (as que assinaram a lista de amigos) de uma conta.
+  _socialConns(accId) {
+    const out = [];
+    const set = this.online.get(accId);
+    if (set) for (const c of set) if (c.social && !c.dead) out.push(c);
+    return out;
+  }
+
+  // Manda a lista de amigos atualizada para a conta (todas as conexões dela).
+  pushFriends(accId) {
+    if (!this.friends) return;
+    const conns = this._socialConns(accId);
+    if (!conns.length) return;
+    const snap = Object.assign({ t: "friends" }, this.friends.snapshot(accId, (id) => this.isOnline(id)));
+    for (const c of conns) c.send(snap);
+  }
+
+  // Ficou online/offline: os amigos veem a mudança na hora.
+  _presence(accId) {
+    if (!this.friends) return;
+    for (const f of this.friends.friendIds(accId)) this.pushFriends(f);
+  }
+
+  // Nome trocado / conta apagada: atualiza a própria conta e os amigos dela.
+  refreshAround(accId, otherIds) {
+    this.pushFriends(accId);
+    for (const f of (otherIds || (this.friends ? this.friends.friendIds(accId) : []))) this.pushFriends(f);
+  }
+
+  // Conta apagada: tira a conta das conexões abertas.
+  dropAccount(accId) {
+    const set = this.online.get(accId);
+    if (!set) return;
+    for (const c of [...set]) { c.social = false; this._bind(c, null); }
+    this.online.delete(accId);
+  }
+
+  _friendReply(conn, extra) { conn.send(Object.assign({ t: "friend_result" }, extra)); }
+
+  // Limite barato para buscas/pedidos (evita varrer nomes de jogadores em massa): `max` por `windowMs`.
+  _slow(conn, key, max, windowMs, now) {
+    now = now === undefined ? Date.now() : now;
+    conn.slow = conn.slow || {};
+    let h = conn.slow[key];
+    if (!h || now - h.start > windowMs) { h = { start: now, n: 0 }; conn.slow[key] = h; }
+    h.n++;
+    return h.n > max;
+  }
+
+  _friendsGate(conn) {
+    if (!this.friends) return "Amigos não estão disponíveis neste servidor.";
+    if (!conn.acc) return "Entre com sua conta Google para usar a lista de amigos.";
+    return null;
+  }
+
+  _friendDone(conn, r, otherId) {
+    this._friendReply(conn, { ok: !!r.ok, msg: r.msg || "", status: r.status || "" });
+    if (r.ok) { this.pushFriends(conn.acc.id); if (otherId) this.pushFriends(otherId); }
   }
 
   // Trava de login (criar/entrar) e de conta repetida na mesma sala. Devolve a mensagem de erro ou null.
@@ -88,7 +176,7 @@ class Relay {
   stats() {
     let peers = 0, pub = 0;
     for (const room of this.rooms.values()) { peers += room.peers.size; const h = room.peers.get(1); if (room.meta.public && h && !h.dead) pub++; }
-    return { rooms: this.rooms.size, publicRooms: pub, players: peers };
+    return { rooms: this.rooms.size, publicRooms: pub, players: peers, onlineAccounts: this.online.size };
   }
 
   // conn = { send(obj), close(), room: null, id: 0 }
@@ -100,7 +188,7 @@ class Relay {
       case "auth": {
         // O jogo manda a sessão da conta logo ao conectar. Sem sessão válida a conexão segue como visitante.
         const acc = this.authenticate ? this.authenticate(String(m.token || "")) : null;
-        conn.acc = acc ? { id: acc.id, name: acc.name } : null;
+        this._bind(conn, acc);
         conn.send(conn.acc ? { t: "authed", ok: true, acc: conn.acc.id, name: conn.acc.name } : { t: "authed", ok: false });
         return;
       }
@@ -158,6 +246,88 @@ class Relay {
         this._listAt = -1e12;   // a lista pública muda na hora
         return;
       }
+      // ---------------------------------------------------------- amigos
+      case "social": {
+        // O jogo assina a lista de amigos logo que conecta (precisa estar logado).
+        if (!this.friends || !conn.acc) return conn.send({ t: "friends_off", msg: this._friendsGate(conn) });
+        conn.social = true;
+        this.pushFriends(conn.acc.id);
+        return;
+      }
+      case "friends": {
+        if (this._friendsGate(conn) || !conn.social) return;
+        this.pushFriends(conn.acc.id);
+        return;
+      }
+      case "friend_add": {
+        const blocked = this._friendsGate(conn);
+        if (blocked) return this._friendReply(conn, { ok: false, msg: blocked });
+        if (this._slow(conn, "add", 12, 60000, now)) return this._friendReply(conn, { ok: false, msg: "Muitas tentativas. Aguarde um minuto." });
+        let id = String(m.id || "").toUpperCase().trim();
+        if (!id) {
+          const f = this.friends.find(m.q, conn.acc.id);
+          if (f.error) return this._friendReply(conn, { ok: false, msg: f.error });
+          if (f.pick) return this._friendReply(conn, { ok: false, msg: "Há vários jogadores com esse nome. Escolha um:", pick: f.pick, more: !!f.more });
+          id = f.id;
+        }
+        const r = this.friends.request(conn.acc.id, id);
+        return this._friendDone(conn, r, r.other);
+      }
+      case "friend_search": {
+        // Busca ao digitar: devolve só contas que existem (nome ou ID). O texto volta junto para o jogo descartar respostas velhas.
+        const blocked = this._friendsGate(conn);
+        const q = String(m.q === undefined ? "" : m.q).slice(0, 40);
+        if (blocked) return conn.send({ t: "friend_results", q, list: [], msg: blocked });
+        if (this._slow(conn, "search", 60, 60000, now)) return conn.send({ t: "friend_results", q, list: [], msg: "Muitas buscas. Aguarde um instante." });
+        return conn.send({ t: "friend_results", q, list: this.friends.search(q, conn.acc.id).list });
+      }
+      case "friend_accept": {
+        const blocked = this._friendsGate(conn);
+        if (blocked) return this._friendReply(conn, { ok: false, msg: blocked });
+        const other = String(m.id || "").toUpperCase().trim();
+        return this._friendDone(conn, this.friends.accept(conn.acc.id, other), other);
+      }
+      case "friend_decline": {
+        const blocked = this._friendsGate(conn);
+        if (blocked) return this._friendReply(conn, { ok: false, msg: blocked });
+        const other = String(m.id || "").toUpperCase().trim();
+        return this._friendDone(conn, this.friends.dismiss(conn.acc.id, other), other);
+      }
+      case "friend_remove": {
+        const blocked = this._friendsGate(conn);
+        if (blocked) return this._friendReply(conn, { ok: false, msg: blocked });
+        const other = String(m.id || "").toUpperCase().trim();
+        return this._friendDone(conn, this.friends.remove(conn.acc.id, other), other);
+      }
+      case "invite": {
+        // Convite para a sala: quem convida precisa estar NA sala (conferido aqui), o convidado precisa ser amigo e estar online.
+        const fail = (msg) => conn.send({ t: "invite_result", ok: false, to: String(m.to || ""), msg });
+        const blocked = this._friendsGate(conn);
+        if (blocked) return fail(blocked);
+        const to = String(m.to || "").toUpperCase().trim();
+        const room = this.rooms.get(String(m.code || "").toUpperCase().trim());
+        if (!room) return fail("A sala não existe mais.");
+        let inside = false, targetInside = false;
+        for (const c of room.peers.values()) {
+          if (c.dead || !c.acc) continue;
+          if (c.acc.id === conn.acc.id) inside = true;
+          if (c.acc.id === to) targetInside = true;
+        }
+        if (!inside) return fail("Você não está nessa sala.");
+        if (!this.friends.areFriends(conn.acc.id, to)) return fail("Só dá para convidar quem está na sua lista de amigos.");
+        if (targetInside) return fail("Esse amigo já está na sala.");
+        if (room.meta.phase !== "lobby") return fail("A partida já começou.");
+        if (this._liveCount(room) >= MAX_PLAYERS) return fail("Sala cheia (4/4).");
+        const targets = this._socialConns(to);
+        if (!targets.length) return fail("Esse amigo está offline.");
+        if (this._slow(conn, "inv:" + to, 1, 4000, now)) return fail("Aguarde alguns segundos para convidar de novo.");
+        if (this._slow(conn, "inv", 20, 60000, now)) return fail("Muitos convites. Aguarde um minuto.");
+        const invite = { t: "invited", from: conn.acc.id, name: conn.acc.name, code: room.code,
+          host: room.meta.host, diff: room.meta.diff, players: this._liveCount(room), ver: room.meta.ver };
+        for (const c of targets) c.send(invite);
+        conn.send({ t: "invite_result", ok: true, to, msg: "Convite enviado." });
+        return;
+      }
       case "leave": { this._remove(conn); return; }
       case "resume": {
         if (conn.room) return conn.send({ t: "error", msg: "Você já está numa sala." });
@@ -165,7 +335,7 @@ class Relay {
         const id = Number(m.id) | 0;
         if (!room || !room.tokens.has(id) || room.tokens.get(id) !== String(m.token || "")) return conn.send({ t: "error", msg: "Não foi possível voltar à sala (ela acabou)." });
         const old = room.peers.get(id);
-        if (old && old.acc && !conn.acc) conn.acc = old.acc;   // o lugar é da mesma conta (a chave da sala já foi conferida)
+        if (old && old.acc && !conn.acc) this._bind(conn, old.acc);   // o lugar é da mesma conta (a chave da sala já foi conferida)
         if (old && old !== conn) { old.room = null; old.dead = true; if (old.close) old.close(); }
         this._listAt = -1e12;
         room.lost.delete(id);
@@ -193,6 +363,7 @@ class Relay {
 
   // Queda inesperada: o lugar fica reservado por GRACE_MS (o jogo tenta reconectar sozinho).
   onClose(conn, now) {
+    this._unbind(conn);   // a conta pode ter outras conexões abertas; só fica OFFLINE quando a última cai
     const room = conn.room;
     if (!room) return;
     now = now === undefined ? Date.now() : now;
