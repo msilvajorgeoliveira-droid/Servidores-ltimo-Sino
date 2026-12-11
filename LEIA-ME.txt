@@ -81,3 +81,8 @@ AMIGOS (V82): lista de amigos, online/offline e convites para a sala
   (respostas: friends, friend_results, friend_result, invited, invite_result).
   ATENÇÃO (V84): subir de novo friends.js e relay-core.js no Render e reimplantar (a busca depende deles).
 - Testes: npm test (inclui test-friends.js).
+
+- Perfil (V87): o jogo publica o conjunto de perfil equipado (id de texto minúsculo, ate 32 caracteres) e estatísticas
+  numéricas (0 a 99.999.999) via profile_set; só AMIGOS podem consultar via profile_get. Os campos são limpos no servidor.
+  Limites: 8 publicações/min e 40 consultas/min por conexão. Os dados ficam na conta (Upstash/accounts.json).
+  ATENÇÃO (V87): subir de novo friends.js e relay-core.js no Render e reimplantar.

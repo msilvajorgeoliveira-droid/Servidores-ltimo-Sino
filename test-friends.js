@@ -221,6 +221,44 @@ assert.strictEqual(relay.isOnline("BBBB-2222"), false);
   assert.ok(cut > 0, "buscas em excesso são barradas");
 }
 
+// ---- perfil: publicar e ver (só amigos)
+{
+  say(ana, { t: "profile_set", set: "sakura_templo", stats: { level: 7, wins: 3, deaths: 12.9, kills: -5, bosses: "x", evil: 1 } });
+  say(ana, { t: "profile_get", id: "AAAA-1111" });
+  const mine = ana.last("profile");
+  assert.strictEqual(mine.ok, true);
+  assert.strictEqual(mine.set, "sakura_templo");
+  assert.deepStrictEqual([mine.stats.level, mine.stats.wins, mine.stats.deaths, mine.stats.kills, mine.stats.bosses], [7, 3, 12, 0, 0], "números limpos; lixo vira 0");
+  assert.strictEqual(mine.stats.evil, undefined, "campos desconhecidos são descartados");
+  say(ana, { t: "profile_set", set: "../../etc", stats: {} });
+  say(ana, { t: "profile_get", id: "AAAA-1111" });
+  assert.strictEqual(ana.last("profile").set, "", "id de conjunto inválido vira vazio");
+  say(ana, { t: "profile_set", set: "kabuto_carmesim", stats: { level: 9 } });
+  // quem não é amigo não vê
+  const fe2 = login("FFFF-6666", true);
+  say(fe2, { t: "profile_get", id: "AAAA-1111" });
+  assert.strictEqual(fe2.last("profile").ok, true, "a Fê é amiga da Ana");
+  const eduX = login("EEEE-5555", true);
+  say(eduX, { t: "friend_remove", id: "AAAA-1111" });
+  say(eduX, { t: "profile_get", id: "AAAA-1111" });
+  assert.strictEqual(eduX.last("profile").ok, false, "não amigo não vê o perfil");
+  say(eduX, { t: "profile_get", id: "ZZZZ-0000" });
+  assert.strictEqual(eduX.last("profile").ok, false);
+  // o conjunto aparece na lista de amigos e é atualizado na hora
+  assert.strictEqual(fe2.last("friends").friends.find((f) => f.id === "AAAA-1111").set, "kabuto_carmesim");
+  const before = fe2.got.filter((g) => g.t === "friends").length;
+  say(ana, { t: "profile_set", set: "torii_nevoa", stats: { level: 9 } });
+  assert.ok(fe2.got.filter((g) => g.t === "friends").length > before, "amigos recebem a lista nova");
+  assert.strictEqual(fe2.last("friends").friends.find((f) => f.id === "AAAA-1111").set, "torii_nevoa");
+  // sem login não publica nem vê
+  const g3 = conn();
+  say(g3, { t: "profile_get", id: "AAAA-1111" });
+  assert.strictEqual(g3.last("profile").ok, false);
+  // conta sem perfil publicado
+  say(fe2, { t: "profile_get", id: "FFFF-6666" });
+  assert.strictEqual(fe2.last("profile").empty, true);
+}
+
 // ---- limite de buscas (anti varredura de nomes)
 let blocked = 0;
 for (let i = 0; i < 30; i++) { say(edu2, { t: "friend_add", q: "Fulano" + i }); if (/Muitas tentativas/.test(edu2.last("friend_result").msg)) blocked++; }

@@ -281,6 +281,22 @@ class Relay {
         if (this._slow(conn, "search", 60, 60000, now)) return conn.send({ t: "friend_results", q, list: [], msg: "Muitas buscas. Aguarde um instante." });
         return conn.send({ t: "friend_results", q, list: this.friends.search(q, conn.acc.id).list });
       }
+      case "profile_set": {
+        // O jogo publica o próprio perfil (conjunto equipado + estatísticas). Só vale para a conta logada.
+        if (this._friendsGate(conn)) return;
+        if (this._slow(conn, "prof", 8, 60000, now)) return;
+        if (this.friends.setProfile(conn.acc.id, m)) this.refreshAround(conn.acc.id);   // trocou de conjunto: os amigos veem na hora
+        return;
+      }
+      case "profile_get": {
+        const blocked = this._friendsGate(conn);
+        const id = String(m.id || "").toUpperCase().trim();
+        if (blocked) return conn.send({ t: "profile", ok: false, id, msg: blocked });
+        if (this._slow(conn, "profget", 40, 60000, now)) return conn.send({ t: "profile", ok: false, id, msg: "Muitas consultas. Aguarde um instante." });
+        const r = this.friends.getProfile(conn.acc.id, id);
+        if (r.ok) r.online = this.isOnline(id);
+        return conn.send(Object.assign({ t: "profile", id }, r));
+      }
       case "friend_accept": {
         const blocked = this._friendsGate(conn);
         if (blocked) return this._friendReply(conn, { ok: false, msg: blocked });

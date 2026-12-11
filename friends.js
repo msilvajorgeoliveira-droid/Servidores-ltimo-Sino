@@ -13,6 +13,10 @@ const MAX_PENDING = 30;
 const QUERY_MAX = 40;
 const PICK_MAX = 6;
 const SEARCH_MAX = 8;
+// Perfil publicado pelo jogo (cosmético): conjunto de banner+foto equipado e estatísticas.
+const SET_RE = /^[a-z0-9_]{1,32}$/;
+const STAT_KEYS = ["level", "wins", "deaths", "bosses", "kills", "runs", "total_seconds", "best_win_seconds", "best_easy", "best_normal", "best_hard", "best_sinner"];
+const STAT_MAX = 99999999;
 const ID_RE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 
 const EMPTY = Object.freeze({ friends: [], incoming: [], outgoing: [] });
@@ -80,6 +84,39 @@ class Friends {
     }
     if (lower === String((accounts[selfId] || {}).name || "").toLowerCase()) return { error: "Esse é o seu próprio nome." };
     return { error: "Nenhum jogador encontrado com esse ID ou nome." };
+  }
+
+  // ---------------------------------------------------------------- perfil (conjunto equipado + estatísticas)
+  // O jogo envia o próprio perfil; aqui só se limpa e guarda. Devolve true se o CONJUNTO mudou (para avisar os amigos).
+  setProfile(accId, payload) {
+    const acc = this._acc(accId);
+    if (!acc) return false;
+    const p = payload && typeof payload === "object" ? payload : {};
+    let set = String(p.set === undefined || p.set === null ? "" : p.set);
+    if (!SET_RE.test(set)) set = "";
+    const raw = p.stats && typeof p.stats === "object" ? p.stats : {};
+    const stats = {};
+    for (const k of STAT_KEYS) {
+      const v = Number(raw[k]);
+      stats[k] = Number.isFinite(v) ? Math.max(0, Math.min(STAT_MAX, Math.floor(v))) : 0;
+    }
+    const before = acc.profile ? acc.profile.set : undefined;
+    const same = acc.profile && acc.profile.set === set && STAT_KEYS.every((k) => acc.profile.stats[k] === stats[k]);
+    if (same) return false;
+    acc.profile = { set, stats };
+    this.store.touch();
+    return before !== set;
+  }
+
+  // Só o próprio dono e os AMIGOS veem o perfil. Devolve { ok, id, name, set, stats, empty } ou { ok:false, msg }.
+  getProfile(viewerId, targetId) {
+    const acc = this._acc(targetId);
+    if (!acc) return { ok: false, msg: "Jogador não encontrado." };
+    if (viewerId !== targetId && !this.areFriends(viewerId, targetId)) return { ok: false, msg: "Só dá para ver o perfil de amigos." };
+    const prof = acc.profile;
+    const stats = {};
+    for (const k of STAT_KEYS) stats[k] = prof ? prof.stats[k] || 0 : 0;
+    return { ok: true, id: acc.id, name: acc.name, set: prof ? prof.set : "", stats, empty: !prof };
   }
 
   // ---------------------------------------------------------------- busca (só contas que EXISTEM)
@@ -186,7 +223,10 @@ class Friends {
     const mine = this._peek(me);
     const pub = (id) => { const a = this._acc(id); return a ? { id: a.id, name: a.name } : null; };
     const friends = [];
-    for (const id of mine.friends) { const p = pub(id); if (p) friends.push({ id: p.id, name: p.name, online: !!isOnline(id) }); }
+    for (const id of mine.friends) {
+      const p = pub(id);
+      if (p) friends.push({ id: p.id, name: p.name, online: !!isOnline(id), set: (this._acc(id).profile || {}).set || "" });
+    }
     friends.sort((a, b) => (a.online === b.online ? a.name.toLowerCase().localeCompare(b.name.toLowerCase()) : a.online ? -1 : 1));
     return {
       friends,
