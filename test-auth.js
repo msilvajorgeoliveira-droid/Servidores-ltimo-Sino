@@ -108,6 +108,25 @@ async function main() {
   const b2 = await login("sub-bia", { given_name: undefined, name: "Beatriz" });
   assert.strictEqual(b2.out.is_new, true, "conta apagada começa do zero");
 
+  // ---- presente de boas-vindas: só conta NOVA, resgatável uma vez
+  const g1 = await login("sub-gift");
+  assert.strictEqual(g1.out.is_new, true);
+  assert.strictEqual(g1.out.account.gift, true, "conta nova chega com o presente pendente");
+  assert.strictEqual((await (await get("/auth/me", H(g1.out.token))).json()).account.gift, true, "continua pendente até resgatar");
+  assert.strictEqual((await post("/auth/gift/claim", {})).status, 401, "sem login não resgata");
+  assert.strictEqual((await post("/auth/gift/claim", {}, H(g1.out.token))).status, 200);
+  assert.strictEqual((await post("/auth/gift/claim", {}, H(g1.out.token))).status, 409, "só uma vez");
+  assert.strictEqual((await (await get("/auth/me", H(g1.out.token))).json()).account.gift, false);
+  const g2 = await login("sub-gift");   // entra de novo (outro aparelho): continua resgatado
+  assert.strictEqual(g2.out.account.gift, false);
+  assert.strictEqual((await post("/auth/gift/claim", {}, H(g2.out.token))).status, 409);
+  const oldAcc = Object.values(store.db.accounts).find((x) => x.sub === "sub-ana");
+  assert.ok(oldAcc);
+  delete oldAcc.gift;   // simula uma conta criada ANTES do presente existir: não ganha nada
+  const aOld = await login("sub-ana");
+  assert.strictEqual(aOld.out.account.gift, false);
+  assert.strictEqual((await post("/auth/gift/claim", {}, H(aOld.out.token))).status, 409);
+
   // ---- sem credenciais do Google o servidor continua funcionando como antes
   const off = await createApp({ env: {}, fetch: fakeFetch, store: new Store({ memoryOnly: true }) });
   assert.strictEqual(off.requireLogin, false);

@@ -79,6 +79,10 @@ async function createApp(opts) {
         if (r.ok) relay.refreshAround(r.account.id);   // os amigos veem o nome novo na hora
         return r.ok ? send(res, 200, { account: r.account }) : send(res, r.status, { error: r.msg });
       }
+      if (p === "/auth/gift/claim" && req.method === "POST") {
+        const r = auth.claimGift(bearer(req));
+        return r.ok ? send(res, 200, { ok: true }) : send(res, r.status, { error: r.msg });
+      }
       if (p === "/auth/logout" && req.method === "POST") { auth.logout(bearer(req)); return send(res, 200, { ok: true }); }
       if (p === "/auth/delete" && req.method === "POST") {
         const acc = auth.authenticate(bearer(req));

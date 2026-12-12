@@ -86,7 +86,10 @@ class Auth {
   publicAccount(acc, includeEmail) {
     if (!acc) return null;
     const out = { id: acc.id, name: acc.name };
-    if (includeEmail) out.email = Auth.maskEmail(acc.email);
+    if (includeEmail) {
+      out.email = Auth.maskEmail(acc.email);
+      out.gift = acc.gift === "pending";   // só a própria conta vê se ainda tem o presente de boas-vindas
+    }
     return out;
   }
 
@@ -168,7 +171,7 @@ class Auth {
       isNew = true;
       id = this._newAccountId();
       const name = Auth.cleanName(c.given_name) || Auth.cleanName(c.name) || Auth.cleanName(String(c.email || "").split("@")[0]) || "Jogador";
-      acc = { id, sub, email: String(c.email || ""), name, created: Date.now(), lastLogin: Date.now() };
+      acc = { id, sub, email: String(c.email || ""), name, created: Date.now(), lastLogin: Date.now(), gift: "pending" };   // presente de boas-vindas: 1 skin grátis, resgatável uma única vez
       db.accounts[id] = acc;
       db.bySub[sub] = id;
     } else {
@@ -223,6 +226,18 @@ class Auth {
     acc.name = name;
     this.store.touch();
     return { ok: true, account: this.publicAccount(acc, true) };
+  }
+
+  // Presente de boas-vindas: a conta nova pode resgatar UMA skin grátis. O jogo sorteia e entrega a skin;
+  // o servidor só garante que isso acontece uma única vez por conta (mesmo trocando de aparelho).
+  claimGift(token) {
+    const acc = this.authenticate(token);
+    if (!acc) return { ok: false, status: 401, msg: "Sessão inválida." };
+    if (acc.gift !== "pending") return { ok: false, status: 409, msg: "O presente de boas-vindas já foi resgatado." };
+    acc.gift = "claimed";
+    acc.giftAt = Date.now();
+    this.store.touch();
+    return { ok: true };
   }
 
   logout(token) {

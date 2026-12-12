@@ -86,3 +86,7 @@ AMIGOS (V82): lista de amigos, online/offline e convites para a sala
   numéricas (0 a 99.999.999) via profile_set; só AMIGOS podem consultar via profile_get. Os campos são limpos no servidor.
   Limites: 8 publicações/min e 40 consultas/min por conexão. Os dados ficam na conta (Upstash/accounts.json).
   ATENÇÃO (V87): subir de novo friends.js e relay-core.js no Render e reimplantar.
+
+- Presente de boas-vindas (V88): conta NOVA nasce com gift "pending"; POST /auth/gift/claim (Bearer) resgata uma única vez
+  (2ª vez = 409). /auth/me e o login devolvem account.gift. Contas antigas não têm o campo (sem presente).
+  ATENÇÃO (V88): subir de novo auth.js e app.js no Render e reimplantar.
